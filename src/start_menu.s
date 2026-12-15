@@ -188,13 +188,13 @@ RESET:
     JSR     INIT_BUFFER     ; Initialize input buffer.
     CLI
     JSR     INIT_SERIAL_1200 ; Initialize serial for 1200 baud.
-    JSR     DISABLE_ECHO
     JSR     SEND_4800_COMMAND ; Send 4800 baud command to Minitel
     LDA     #ACIA_CTRL_1S7B_4800
     STA     ACIA_CTRL
     JSR     INIT_VIA        ; Initialize VIA for joystick input
 WARM_RST:
     JSR     STANDARD_KEYBOARD_MODE ; Set Minitel to standard keyboard mode
+    JSR     DISABLE_ECHO
     JSR     CURSOR_OFF      ; Turn off cursor
     JSR     PAGE_MODE       ; Set page mode
     JSR     CLEAR_BUFFER
@@ -224,21 +224,15 @@ WAIT_FOR_KEY:
     JMP     WAIT_FOR_KEY    ; Invalid key, wait again.
 
 GOTO_WOZMON:
-    JSR     SMALL_BEEP
     JSR     UPPERCASE_MODE
-    JSR     SCROLL_MODE
-    JSR     CURSOR_HOME
-    JSR     CLEAR_SCREEN
+    JSR     STANDARD_SETTINGS
     JSR     CURSOR_ON      ; Turn ON cursor
     JSR     CLEAR_BUFFER
     JMP     START_WOZMON
 GOTO_BASIC:
-    JSR     SMALL_BEEP
     JSR     EXTENDED_KEYBOARD_MODE ; Set Minitel to extended keyboard mode
     JSR     LOWERCASE_MODE
-    JSR     SCROLL_MODE
-    JSR     CURSOR_HOME
-    JSR     CLEAR_SCREEN
+    JSR     STANDARD_SETTINGS
     JSR     CURSOR_ON      ; Turn ON cursor
     JSR     CLEAR_BUFFER
     JMP     COLD_START
@@ -262,12 +256,9 @@ GOTO_EXTERNAL_ROM:
     JSR     CLEAR_BUFFER
     JMP     $A008           ; Jump to external ROM start address
 RESTART_BASIC:
-    JSR     SMALL_BEEP
     JSR     EXTENDED_KEYBOARD_MODE ; Set Minitel to extended keyboard mode
     JSR     LOWERCASE_MODE
-    JSR     SCROLL_MODE
-    JSR     CURSOR_HOME
-    JSR     CLEAR_SCREEN
+    JSR     STANDARD_SETTINGS
     JSR     CURSOR_ON      ; Turn ON cursor
     JSR     CLEAR_BUFFER
     JMP     RESTART
@@ -276,6 +267,14 @@ SMALL_BEEP:
     JSR     PLAY_TONE_FA3
     JSR     SMALL_DELAY
     JSR     STOP_TONE
+    RTS
+
+STANDARD_SETTINGS:
+    JSR     SMALL_BEEP
+    JSR     SCROLL_MODE
+    JSR     CURSOR_HOME
+    JSR     CLEAR_SCREEN
+    JSR     DISABLE_ECHO
     RTS
 
 ;-----------------------------------------------------
