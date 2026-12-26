@@ -188,9 +188,7 @@ RESET:
     JSR     INIT_BUFFER     ; Initialize input buffer.
     CLI
     JSR     INIT_SERIAL_1200 ; Initialize serial for 1200 baud.
-    JSR     SEND_4800_COMMAND ; Send 4800 baud command to Minitel
-    LDA     #ACIA_CTRL_1S7B_4800
-    STA     ACIA_CTRL
+    JSR     SEND_4800_COMMAND ; Switch Minitel and ACIA to 4800 baud, stay at 1200 if not confirmed
     JSR     INIT_VIA        ; Initialize VIA for joystick input
 WARM_RST:
     JSR     STANDARD_KEYBOARD_MODE ; Set Minitel to standard keyboard mode

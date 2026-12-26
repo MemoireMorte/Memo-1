@@ -1,6 +1,10 @@
 .setcpu "65C02"
 .segment "MINITEL"
 
+; External programs call these two at fixed addresses
+.assert CHRIN = $E11D, error, "CHRIN must stay at $E11D"
+.assert CHROUT = $E12F, error, "CHROUT must stay at $E12F"
+
 ; Minitel Demo
 ; Simple demo to show some functions of the Minitel terminal controlled via a 6502
 
@@ -192,240 +196,235 @@ RESET_MINITEL:
     rts
 
 ;-----------------------------------------------------
-; Send command to Minitel to switch to 1200 baud
+; Exchanges with the Minitel: send a command, then check its answer
+;
+; Every command below returns:
+;   carry set   = the Minitel confirmed that it is in the requested state
+;   carry clear = no answer, or the Minitel answered that it is in another state
+; Modifies: A, X, Y. Interrupts must be enabled: answers arrive through the
+; input buffer, which is emptied before each command (pending keys are lost).
+;-----------------------------------------------------
+
+; Scratch RAM, only used during an exchange
+MT_CMD          = $02F9  ; Offset in MT_TABLE of the command being sent
+MT_TRIES        = $02FA  ; Attempts left
+MT_REPLY        = $02FB  ; Offset in MT_TABLE of the expected answer
+MT_TIMER        = $02FC  ; Timeout counter (2 bytes)
+MT_NEW_CTRL     = $02FE  ; ACIA control value for the requested speed
+MT_OLD_CTRL     = $02FF  ; ACIA control value for the previous speed
+
+MODE_ATTEMPTS   = 2
+SPEED_ATTEMPTS  = 3
+REPLY_TIMEOUT   = 50     ; x 8.2 ms at 1 MHz = about 0.4 s
+
+PROG            = $6B    ; Set speed command
+STATUS_VITESSE  = $74    ; Ask for current speed
+REP_VITESSE     = $75    ; Answer: PRO2, $75, speed
+REP_STATUS      = $73    ; Answer: PRO2, $73, status (screen modes)
+                         ;     or: PRO3, $73, $59, status (keyboard)
+REP_AIGUILLAGE  = $63    ; Answer: PRO3, $63, module, status
+
+; Bits of the status bytes
+STATUS_ROULEAU  = %00000010 ; Screen modes: 1 = scroll, 0 = page
+STATUS_MINUSC   = %00001000 ; Screen modes: 1 = lowercase, 0 = uppercase
+STATUS_ETENDU   = %00000001 ; Keyboard: 1 = extended
+STATUS_CLAVIER  = %00000010 ; Routing: 1 = linked to the keyboard
+
+; Each entry: bytes to send, 0, start of the answer, 0, mask, expected value.
+; The answer's last byte is a status: it is ANDed with mask, then compared.
+; The ESC that starts every command and every answer is left out.
+; The table must stay under 256 bytes (8 bit offsets).
+MT_TABLE:
+; A speed command is only sent; the entry that follows it asks for the speed.
+CMD_4800:
+    .byte PRO2, PROG, SPEED4800, 0
+    .byte PRO1, STATUS_VITESSE, 0
+    .byte PRO2, REP_VITESSE, 0, $7F, SPEED4800
+CMD_1200:
+    .byte PRO2, PROG, SPEED1200, 0
+    .byte PRO1, STATUS_VITESSE, 0
+    .byte PRO2, REP_VITESSE, 0, $7F, SPEED1200
+CMD_ECHO_OFF:
+    .byte PRO3, AIGUILLAGE_OFF, RECEPTION_MODEM, EMISSION_CLAVIER, 0
+    .byte PRO3, REP_AIGUILLAGE, RECEPTION_MODEM, 0, STATUS_CLAVIER, 0
+CMD_SCROLL:
+    .byte PRO2, FNCT_START, ROULEAU, 0
+    .byte PRO2, REP_STATUS, 0, STATUS_ROULEAU, STATUS_ROULEAU
+CMD_PAGE:
+    .byte PRO2, FNCT_STOP, ROULEAU, 0
+    .byte PRO2, REP_STATUS, 0, STATUS_ROULEAU, 0
+CMD_UPPERCASE:
+    .byte PRO2, FNCT_STOP, LOWERCASE, 0
+    .byte PRO2, REP_STATUS, 0, STATUS_MINUSC, 0
+CMD_LOWERCASE:
+    .byte PRO2, FNCT_START, LOWERCASE, 0
+    .byte PRO2, REP_STATUS, 0, STATUS_MINUSC, STATUS_MINUSC
+CMD_EXTENDED:
+    .byte PRO3, FNCT_START, RECEPTION_CLAVIER, ETENDU, 0
+    .byte PRO3, REP_STATUS, RECEPTION_CLAVIER, 0, STATUS_ETENDU, STATUS_ETENDU
+CMD_STANDARD:
+    .byte PRO3, FNCT_STOP, RECEPTION_CLAVIER, ETENDU, 0
+    .byte PRO3, REP_STATUS, RECEPTION_CLAVIER, 0, STATUS_ETENDU, 0
+MT_TABLE_END:
+.assert MT_TABLE_END - MT_TABLE <= 256, error, "MT_TABLE is too long"
+
+;-----------------------------------------------------
+; Switch the Minitel AND the ACIA to 1200 / 4800 baud
+; The ACIA only stays at the new speed if the Minitel answers at that speed
+; (carry set). Otherwise it goes back to the previous one (carry clear).
+; Also works if the Minitel was already at the new speed (reset of the Memo-1
+; alone): it misses the command but answers the question that follows.
 ;-----------------------------------------------------
 SEND_1200_COMMAND:
-    ; ESC 0x3A 0x6B 0x76
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
-    
-    ; Send PRO2 sequence
-    lda #PRO2
-    jsr SEND_BYTE
-    
-    ; Send PROG command
-    lda #$6B            ; PROG
-    jsr SEND_BYTE
-
-    ; Send 1200 baud parameter
-    lda #SPEED1200      ; 1200 baud
-    jsr SEND_BYTE
-
-    jsr DOUBLE_DELAY      ; Wait a bit for Minitel to process command
-    
-    rts
-
-;-----------------------------------------------------
-; Send command to Minitel to switch to 4800 baud
-;-----------------------------------------------------
+    ldy #CMD_1200-MT_TABLE
+    lda #ACIA_CTRL_1S7B_1200
+    bra SET_SPEED
 SEND_4800_COMMAND:
-    ; ESC 0x3A 0x6B 0x76
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
-    
-    ; Send PRO2 sequence
-    lda #PRO2
-    jsr SEND_BYTE
-    
-    ; Send PROG command
-    lda #$6B            ; PROG
-    jsr SEND_BYTE
-    
-    ; Send 4800 baud parameter
-    lda #SPEED4800      ; 4800 baud
-    jsr SEND_BYTE
-
-    jsr DOUBLE_DELAY      ; Wait a bit for Minitel to process command
-    
+    ldy #CMD_4800-MT_TABLE
+    lda #ACIA_CTRL_1S7B_4800
+SET_SPEED:
+    sty MT_CMD
+    sta MT_NEW_CTRL
+    lda ACIA_CTRL
+    sta MT_OLD_CTRL
+    lda #SPEED_ATTEMPTS
+    sta MT_TRIES
+@again:
+    ldy MT_CMD
+    jsr MINITEL_SEND        ; Y = the "ask for speed" entry on return
+    phy
+    jsr DOUBLE_DELAY        ; The last byte must be out before the ACIA changes speed
+    ply
+    lda MT_NEW_CTRL
+    sta ACIA_CTRL
+    jsr MINITEL_ASK
+    bcs @done
+    lda MT_OLD_CTRL         ; Not confirmed: back to the previous speed
+    sta ACIA_CTRL
+    dec MT_TRIES            ; (does not change carry)
+    bne @again
+@done:
     rts
 
 ;-----------------------------------------------------
-; Send command to Minitel to disable echo
+; Mode commands
 ;-----------------------------------------------------
+; Disable local echo (cut the keyboard -> modem routing)
 DISABLE_ECHO:
-    ; ESC 0x3B 0x60 0x5A 0x51
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
-    
-    ; Send PRO3 sequence
-    lda #PRO3
-    jsr SEND_BYTE
-    
-    ; Send AIGUILLAGE_OFF command
-    lda #AIGUILLAGE_OFF ; Routing OFF (0x60)
-    jsr SEND_BYTE
-    
-    ; Send RECEPTION_MODEM parameter
-    lda #RECEPTION_MODEM ; Modem as receiver (0x5A)
-    jsr SEND_BYTE
-    
-    ; Send EMISSION_CLAVIER parameter
-    lda #EMISSION_CLAVIER ; Keyboard as emitter (0x51)
-    jsr SEND_BYTE
+    ldy #CMD_ECHO_OFF-MT_TABLE
+    bra MINITEL_COMMAND
 
-    jsr DOUBLE_DELAY      ; Wait a bit for Minitel to process command
-    
-    rts
-
-;-----------------------------------------------------
-; Send command to Minitel to enable scroll mode
-;-----------------------------------------------------
+; Scroll mode
 SCROLL_MODE:
-    ; ESC 0x3A 0x69 0x43
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
-    
-    ; Send PRO2 sequence
-    lda #PRO2
-    jsr SEND_BYTE
-    
-    ; Send START command
-    lda #FNCT_START     ; START (0x69)
-    jsr SEND_BYTE
-    
-    ; Send ROULEAU parameter
-    lda #ROULEAU        ; ROULEAU (0x43)
-    jsr SEND_BYTE
+    ldy #CMD_SCROLL-MT_TABLE
+    bra MINITEL_COMMAND
 
-    jsr DOUBLE_DELAY    ; Wait a bit for Minitel to process command
-    
-    rts
-    
-;-----------------------------------------------------
-; Send command to Minitel to enable page mode
-;-----------------------------------------------------
+; Page mode
 PAGE_MODE:
-    ; ESC 0x3A 0x69 0x43
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
-    
-    ; Send PRO2 sequence
-    lda #PRO2
-    jsr SEND_BYTE
-    
-    ; Send STOP command
-    lda #FNCT_STOP      ; STOP (0x6A)
-    jsr SEND_BYTE
-    
-    ; Send ROULEAU parameter
-    lda #ROULEAU        ; ROULEAU (0x43)
-    jsr SEND_BYTE
+    ldy #CMD_PAGE-MT_TABLE
+    bra MINITEL_COMMAND
 
-    jsr DOUBLE_DELAY    ; Wait a bit for Minitel to process command
-    
-    rts
-    
-;-----------------------------------------------------
-; Send command to Minitel to enable uppercase
-;-----------------------------------------------------
+; Uppercase keyboard
 UPPERCASE_MODE:
-    ; ESC 0x3A 0x69 0x43
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
-    
-    ; Send PRO2 sequence
-    lda #PRO2
-    jsr SEND_BYTE
-    
-    ; Send STOP command
-    lda #FNCT_STOP      ; STOP (0x6A)
-    jsr SEND_BYTE
-    
-    ; Send LOWERCASE parameter
-    lda #LOWERCASE        ; LOWERCASE (0x45)
-    jsr SEND_BYTE
+    ldy #CMD_UPPERCASE-MT_TABLE
+    bra MINITEL_COMMAND
 
-    jsr DOUBLE_DELAY    ; Wait a bit for Minitel to process command
-    
-    rts
-    
-;-----------------------------------------------------
-; Send command to Minitel to enable lowercase
-;-----------------------------------------------------
+; Lowercase keyboard
 LOWERCASE_MODE:
-    ; ESC 0x3A 0x69 0x43
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
-    
-    ; Send PRO2 sequence
-    lda #PRO2
-    jsr SEND_BYTE
-    
-    ; Send START command
-    lda #FNCT_START      ; START (0x6)
-    jsr SEND_BYTE
-    
-    ; Send LOWERCASE parameter
-    lda #LOWERCASE        ; LOWERCASE (0x45)
-    jsr SEND_BYTE
+    ldy #CMD_LOWERCASE-MT_TABLE
+    bra MINITEL_COMMAND
 
-    jsr DOUBLE_DELAY    ; Wait a bit for Minitel to process command
-    
-    rts
-
-;-----------------------------------------------------
-; Send command to Minitel to enable extended keyboard
-;-----------------------------------------------------
+; Extended keyboard
 EXTENDED_KEYBOARD_MODE:
-    ; ESC 0x3B 0x69 0x59 0x41
-    ; Send ESC
-    lda #ESC
-    jsr SEND_BYTE
+    ldy #CMD_EXTENDED-MT_TABLE
+    bra MINITEL_COMMAND
 
-    ; Send PRO3 sequence
-    lda #PRO3
-    jsr SEND_BYTE
-    
-    ; Send START command
-    lda #FNCT_START      ; START (0x69)
-    jsr SEND_BYTE
-    
-    ; Send KEYBOARD parameter
-    lda #RECEPTION_CLAVIER        ; KEYBOARD (0x59)
-    jsr SEND_BYTE
+; Standard keyboard
+STANDARD_KEYBOARD_MODE:
+    ldy #CMD_STANDARD-MT_TABLE
+    ; Fall through to MINITEL_COMMAND
 
-    ; Send ETENDU parameter
-    lda #ETENDU        ; ETENDU (0x41)
-    jsr SEND_BYTE
-
-    jsr DOUBLE_DELAY    ; Wait a bit for Minitel to process command
-    
+;-----------------------------------------------------
+; Send a command until the Minitel confirms it, MODE_ATTEMPTS times at most
+; Input: Y = offset of the entry in MT_TABLE
+; Output: carry set if confirmed
+;-----------------------------------------------------
+MINITEL_COMMAND:
+    sty MT_CMD
+    lda #MODE_ATTEMPTS
+    sta MT_TRIES
+@again:
+    ldy MT_CMD
+    jsr MINITEL_ASK
+    bcs @done
+    dec MT_TRIES            ; (does not change carry)
+    bne @again
+@done:
     rts
 
 ;-----------------------------------------------------
-; Send command to Minitel to enable standard keyboard
+; Send ESC, then the bytes of an entry up to its 0
+; Input: Y = offset in MT_TABLE
+; Output: Y = offset of what follows the 0
 ;-----------------------------------------------------
-STANDARD_KEYBOARD_MODE:
-    ; ESC 0x3B 0x69 0x59 0x41
-    ; Send ESC
+MINITEL_SEND:
     lda #ESC
+@send:
     jsr SEND_BYTE
+    lda MT_TABLE,y
+    iny
+    cmp #0
+    bne @send
+    rts
 
-    ; Send PRO3 sequence
-    lda #PRO3
-    jsr SEND_BYTE
-
-    ; Send STOP command
-    lda #FNCT_STOP      ; STOP (0x6A)
-    jsr SEND_BYTE
-
-    ; Send KEYBOARD parameter
-    lda #RECEPTION_CLAVIER        ; KEYBOARD (0x59)
-    jsr SEND_BYTE
-
-    ; Send ETENDU parameter
-    lda #ETENDU        ; ETENDU (0x41)
-    jsr SEND_BYTE
-
-    jsr DOUBLE_DELAY    ; Wait a bit for Minitel to process command
-    
+;-----------------------------------------------------
+; Send a command once and wait for its answer
+; Input: Y = offset of the entry in MT_TABLE
+; Output: carry set if the Minitel is in the requested state
+;-----------------------------------------------------
+MINITEL_ASK:
+    jsr CLEAR_BUFFER        ; Forget keys and late answers
+    jsr MINITEL_SEND
+    sty MT_REPLY
+    stz MT_TIMER
+    lda #REPLY_TIMEOUT
+    sta MT_TIMER+1
+@ignore:
+    ldy #0                  ; Y = 0: not inside an answer, wait for ESC
+@wait:
+    dec MT_TIMER            ; Counts even when bytes arrive, so that noise on
+    bne @poll               ; the line cannot block us here
+    dec MT_TIMER+1
+    beq @failed
+@poll:
+    jsr BUFFER_SIZE
+    beq @wait
+    jsr READ_BUFFER         ; Not CHRIN: it would echo the answer
+    cmp #ESC
+    bne @not_esc
+    ldy MT_REPLY            ; ESC always starts a new answer
+    bra @wait
+@not_esc:
+    cpy #0
+    beq @wait
+    tax
+    lda MT_TABLE,y
+    beq @status             ; Start of the answer matched: this is the status
+    txa
+    cmp MT_TABLE,y
+    bne @ignore             ; Not the answer we are waiting for
+    iny
+    bra @wait
+@status:
+    txa
+    and MT_TABLE+1,y
+    cmp MT_TABLE+2,y
+    beq @confirmed
+@failed:
+    clc
+    rts
+@confirmed:
+    sec
     rts
 
 ;-----------------------------------------------------
